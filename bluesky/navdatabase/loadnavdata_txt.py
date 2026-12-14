@@ -101,7 +101,7 @@ def loadnavdata_txt():
                 wptdata['wpdesc'].append("   ")  # Description
 
     #----------  Read  fix.dat file ----------
-    with open(bs.resource(settings.navdata_path) / 'fix.dat', 'rb') as f:
+    with open(bs.resource(settings.navdata_path) / 'fix-lvnl.dat', 'rb') as f:
         print("Reading fix.dat")
         for line in f:
             line = line.decode(encoding="ascii", errors="ignore").strip()

@@ -13,8 +13,12 @@ UNITS = ('RA1', 'RA2', 'RA3', 'RA4', 'RA5', 'IN2', 'IN3', 'RAA', 'RAR', 'RAS', '
 ACC = ('RA1', 'RA2', 'RA3', 'RA4', 'RA5', 'IN2', 'IN3')
 TOC_NAMES = {'ATP': 'RAA', 'RIV': 'RAR', 'SUG': 'RAS'}
 STACKS = ('RAA', 'RAR', 'RAS')
-PRIORITY = ('APP', 'IN2', 'IN3', 'RA1', 'RA2', 'RA3', 'RA4', 'RA5', 'MUAC') # where areas overlap, the first wins
+PRIORITY = ('APP', 'IN2', 'IN3', 'RA1', 'RA2', 'RA3', 'RA4', 'RA5', 'MUAC') # where APP and a sector overlap, APP wins
 INBOUND_ONLY = ('IN2', 'IN3')
+SECTORS = ('RA1', 'RA2', 'RA3', 'RA4', 'RA5')
+KEEP = '~' # no sector's: where two sectors overlap, and UCO_GAP. The flight stays with the unit it came from
+OUTSIDE = ('', 'EXT', 'MUAC') # coming from these, a flight in a KEEP area belongs to the unit it reaches next
+APP_TOP = 130 # [FL] a flight from APP stays with APP up to here in a KEEP area: APP's block clearance
 
 PREDICT_EVERY = 5. # [s]
 LOOKAHEAD = 25 * 60 # [s]
@@ -28,7 +32,8 @@ ATR_TIMEOUT = 15 # [s] wall time without ATCPOS before an ATR counts as gone
 STACK_LEVEL = 100 # [FL] simulated ACC sectors clear Schiphol inbounds down to this
 STACK_FIXES = ('ARTIP', 'RIVER', 'SUGOL')
 APP_LEVEL = 70 # [FL] an inbound is expected to be at after its stack, inside APP's airspace
-ACC_TOP = 240 # [FL] simulated ACC sectors clear climbing flights up to this at most
+ACC_TOP = 240 # [FL] simulated MUAC and EXT descend Schiphol inbounds to this
+APP_CLIMB = 100 # [FL] simulated APP climbs departures to this
 LANDING_RANGE = 60 # [nm] from a destination other than Schiphol, a simulated unit lets the flight descend to land
 
 uco = None
@@ -134,21 +139,27 @@ class Uco(core.Entity):
                 self.landing[i] = True
                 route = traf.ap.route[i]
                 route.wpalt = [-999.] * len(route.wpalt) # the cruise level, else VNAV would climb back to it
+                stack.stack(f'LNAV {acid} ON')
                 stack.stack(f'VNAV {acid} ON')
         if self.cleared_by[i] == unit or self.landing[i]:
             return
         self.cleared_by[i] = unit
         if dest == 'EHAM':
             if unit == 'APP':
+                stack.stack(f'LNAV {acid} ON')
                 stack.stack(f'VNAV {acid} ON') # down to land
             elif unit in ACC and traf.selalt[i] > STACK_LEVEL * 100 * ft:
                 stack.stack(f'ALT {acid} FL{STACK_LEVEL}')
+            elif unit in ('MUAC', 'EXT') and traf.selalt[i] > ACC_TOP * 100 * ft:
+                stack.stack(f'ALT {acid} FL{ACC_TOP}')
             return
         # cruise level: the highest level in the route
         route = traf.ap.route[i]
         rfl = round(max((a for a in route.wpalt if a > 0), default=0) / ft / 100)
         # a flight an adjacent centre has from the start keeps the level the scenario gave it
-        top = min(rfl, ACC_TOP) if unit in ACC else rfl if unit in ('MUAC', 'EXT') and self.prev[i] else 0
+        top = rfl if unit in ACC or unit in ('MUAC', 'EXT') and self.prev[i] else 0
+        if unit == 'APP':
+            top = min(rfl, APP_CLIMB)
         if top and traf.selalt[i] < top * 100 * ft - 50 * ft:
             stack.stack(f'ALT {acid} FL{top}')
 
@@ -173,17 +184,22 @@ class Uco(core.Entity):
         inbound = np.concatenate([np.full(len(p[0]), traf.ap.dest[i] == 'EHAM') for i, p in enumerate(paths)])
 
         units = np.full(len(lat), '', dtype=object)
-        for unit in PRIORITY:
+        sectors = np.zeros(len(lat), dtype=int) # how many ACC sectors each point is in
+        for unit in PRIORITY + ('GAP',):
+            inside = np.zeros(len(lat), dtype=bool)
             for name, area in areafilter.basic_shapes.items():
                 if name == f'UCO_{unit}' or name.startswith(f'UCO_{unit}_'):
-                    inside = (units == '') & area.checkInside(lat, lon, alt)
-                    if unit in INBOUND_ONLY:
-                        inside &= inbound
-                    units[inside] = unit
+                    inside |= area.checkInside(lat, lon, alt)
+            if unit in INBOUND_ONLY:
+                inside &= inbound
+            if unit in SECTORS:
+                sectors += inside
+            units[(units == '') & inside] = KEEP if unit == 'GAP' else unit
+        units[(sectors > 1) & (units != 'APP')] = KEEP
 
         start = 0
         for i, p in enumerate(paths):
-            at = list(units[start:start + len(p[0])])
+            at = self.resolve(i, list(units[start:start + len(p[0])]), p[2])
             start += len(p[0])
             if self.new[i]:
                 self.uco[i] = at[0] or 'EXT' # outside all areas: with an adjacent centre
@@ -210,6 +226,24 @@ class Uco(core.Entity):
                 self.t_next[i] = STEP * at.index(following, first)
             else:
                 self.t_next[i] = np.inf
+
+    def resolve(self, i, at, alt):
+        # The unit of each point in a KEEP area: the one the flight came from. From APP that's APP up to its 
+        # block clearance, from outside our sectors (or a new flight) the unit it reaches next
+        came_from = '' if self.new[i] else self.uco[i]
+        units = []
+        for k, unit in enumerate(at):
+            if unit == KEEP:
+                if came_from == 'APP' and alt[k] <= APP_TOP * 100 * ft:
+                    unit = 'APP'
+                elif came_from in OUTSIDE or came_from == 'APP':
+                    skip = (KEEP, '', came_from)
+                    unit = next((u for u in at[k + 1:] if u not in skip), '')
+                else:
+                    unit = came_from
+            units.append(unit)
+            came_from = unit
+        return units
 
     def path(self, i):
         ''' lat, lon, alt of flight i every STEP seconds over the look ahead '''

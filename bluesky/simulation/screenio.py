@@ -90,6 +90,7 @@ class ScreenIO(Entity):
             if acid != prev_selected_acid:
                 # selecting a new route
                 self.client_route[stack.sender()] = acid
+                self._sendrte(stack.sender(), acid)
 
             elif prev_selected_acid is not None:
                 # selecting the same aircraft again so this means toggle the route
@@ -170,6 +171,7 @@ class ScreenIO(Entity):
         data['vs']         = bs.traf.vs
         data['vmin']       = bs.traf.perf.vmin
         data['vmax']       = bs.traf.perf.vmax
+        data['hdg']        = bs.traf.hdg
 
         # Transition level as defined in traf
         data['translvl']   = bs.traf.translvl

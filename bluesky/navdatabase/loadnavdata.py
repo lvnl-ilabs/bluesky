@@ -8,7 +8,8 @@ from .loadnavdata_txt import loadnavdata_txt, loadthresholds_txt
 
 # Cache versions: increment these to the current date if the source data is updated
 # or other reasons why the cache needs to be updated
-navdb_version = 'v20170101'
+# navdb_version = 'v20170101' - previous version
+navdb_version = 'v20263011'
 
 ## Default settings
 settings.set_variable_defaults(navdata_path='navdata')
